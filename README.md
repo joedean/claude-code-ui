@@ -112,11 +112,20 @@ This adds a hook to `~/.claude/settings.json` that notifies the daemon when Clau
 
 ### 3. Set API key
 
-The daemon needs an Anthropic API key for AI summaries:
+The daemon needs an API key for AI summaries. You can use either Anthropic or OpenAI:
 
+**Option A: Using Anthropic (default)**
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 ```
+
+**Option B: Using OpenAI**
+```bash
+export AI_PROVIDER=openai
+export OPENAI_API_KEY=sk-...
+```
+
+Or copy `.env.example` to `.env` and fill in your keys.
 
 ### 4. Start the app
 

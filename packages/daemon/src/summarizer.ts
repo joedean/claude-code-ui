@@ -1,36 +1,75 @@
 /**
- * AI-powered session summarization using Claude Sonnet
+ * AI-powered session summarization with provider abstraction
+ * Supports both Anthropic (Claude) and OpenAI (GPT) models
  */
 
 import Anthropic from "@anthropic-ai/sdk";
-import type { MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
+import OpenAI from "openai";
 import fastq from "fastq";
 import type { queueAsPromised } from "fastq";
 import type { SessionState } from "./watcher.js";
 import type { LogEntry } from "./types.js";
 
-// Lazy-load client to ensure env vars are loaded first
-let client: Anthropic | null = null;
-function getClient(): Anthropic {
-  if (!client) {
-    client = new Anthropic();
-  }
-  return client;
+// Provider configuration
+type AIProvider = "anthropic" | "openai";
+
+function getProvider(): AIProvider {
+  const provider = process.env.AI_PROVIDER as AIProvider;
+  return provider === "openai" ? "openai" : "anthropic";
 }
 
-// Queue for Anthropic API calls to avoid rate limit errors
+// Lazy-load clients to ensure env vars are loaded first
+let anthropicClient: Anthropic | null = null;
+let openaiClient: OpenAI | null = null;
+
+function getAnthropicClient(): Anthropic {
+  if (!anthropicClient) {
+    anthropicClient = new Anthropic();
+  }
+  return anthropicClient;
+}
+
+function getOpenAIClient(): OpenAI {
+  if (!openaiClient) {
+    openaiClient = new OpenAI();
+  }
+  return openaiClient;
+}
+
+// Queue for API calls to avoid rate limit errors
 interface APITask {
-  params: MessageCreateParamsNonStreaming;
+  prompt: string;
+  maxTokens: number;
   resolve: (result: string) => void;
   reject: (error: Error) => void;
 }
 
+async function callAnthropic(prompt: string, maxTokens: number): Promise<string> {
+  const response = await getAnthropicClient().messages.create({
+    model: "claude-sonnet-4-20250514",
+    max_tokens: maxTokens,
+    messages: [{ role: "user", content: prompt }],
+  });
+  return response.content[0].type === "text"
+    ? response.content[0].text.trim()
+    : "";
+}
+
+async function callOpenAI(prompt: string, maxTokens: number): Promise<string> {
+  const response = await getOpenAIClient().chat.completions.create({
+    model: "gpt-4o-mini",
+    max_tokens: maxTokens,
+    messages: [{ role: "user", content: prompt }],
+  });
+  return response.choices[0]?.message?.content?.trim() || "";
+}
+
 async function processAPITask(task: APITask): Promise<void> {
   try {
-    const response = await getClient().messages.create(task.params);
-    const text = response.content[0].type === "text"
-      ? response.content[0].text.trim()
-      : "";
+    const provider = getProvider();
+    const text = provider === "openai"
+      ? await callOpenAI(task.prompt, task.maxTokens)
+      : await callAnthropic(task.prompt, task.maxTokens);
     task.resolve(text);
   } catch (error) {
     task.reject(error as Error);
@@ -43,9 +82,9 @@ const apiQueue: queueAsPromised<APITask> = fastq.promise(processAPITask, 1);
 /**
  * Queue an API call and return the result
  */
-function queueAPICall(params: MessageCreateParamsNonStreaming): Promise<string> {
+function queueAPICall(prompt: string, maxTokens: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    apiQueue.push({ params, resolve, reject });
+    apiQueue.push({ prompt, maxTokens, resolve, reject });
   });
 }
 
@@ -132,20 +171,13 @@ export async function generateAISummary(session: SessionState): Promise<string> 
   try {
     const context = extractContext(session);
 
-    const summary = await queueAPICall({
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 100,
-      messages: [
-        {
-          role: "user",
-          content: `Summarize this Claude Code session's current state in 5-10 words. Be specific about what was accomplished or what's being worked on. Don't use generic phrases like "working on code" - mention specific files, features, or tasks.
+    const prompt = `Summarize this Claude Code session's current state in 5-10 words. Be specific about what was accomplished or what's being worked on. Don't use generic phrases like "working on code" - mention specific files, features, or tasks.
 
 ${context}
 
-Summary:`,
-        },
-      ],
-    });
+Summary:`;
+
+    const summary = await queueAPICall(prompt, 100);
 
     const result = summary || "Session active";
 
@@ -277,13 +309,7 @@ export async function generateGoal(session: SessionState): Promise<string> {
       }
     }
 
-    const goalResponse = await queueAPICall({
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 30,
-      messages: [
-        {
-          role: "user",
-          content: `What is the HIGH-LEVEL GOAL of this coding session based on what's actually being built/done? Focus on the ACTUAL WORK. Respond with ONLY a short phrase (5-10 words max). No punctuation. No quotes.
+    const goalPrompt = `What is the HIGH-LEVEL GOAL of this coding session based on what's actually being built/done? Focus on the ACTUAL WORK. Respond with ONLY a short phrase (5-10 words max). No punctuation. No quotes.
 
 Examples:
 - Build UI for monitoring sessions
@@ -292,10 +318,9 @@ Examples:
 
 ${context.join("\n")}
 
-Goal:`,
-        },
-      ],
-    });
+Goal:`;
+
+    const goalResponse = await queueAPICall(goalPrompt, 30);
 
     let goal = goalResponse || originalPrompt.slice(0, 50);
 

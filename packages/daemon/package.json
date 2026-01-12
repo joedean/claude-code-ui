@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.71.2",
+    "openai": "^4.77.0",
     "@durable-streams/client": "^0.1.5",
     "@durable-streams/server": "^0.1.6",
     "@durable-streams/state": "^0.1.5",
